@@ -1,0 +1,175 @@
+# NishChat - project spec for Claude Code
+# Usage: put this file in the repo root, open Claude Code there and say:
+#   "Read nishchat-spec.yml and build the whole app exactly as described, including the logo and icons. Ask me only for the Supabase and R2 keys."
+# The logo is embedded in this file (see the `logo:` section), so no other file is needed.
+
+project:
+  name: NishChat
+  owner: NISHAN.NSH
+  description: WhatsApp-style messenger. Login with email OTP, add contacts by mobile number.
+  language: English            # every label, button and message in the UI is English
+  repo: nishchat
+  platform: Responsive web app (PWA, installable on phone), 3-column layout on desktop
+
+stack:
+  framework: Next.js (App Router) + TypeScript
+  styling: Tailwind CSS
+  backend: Supabase (Auth, Postgres, Realtime, Storage)
+  large_files: Cloudflare R2 via presigned multipart upload (for files up to 3 GB)
+  hosting: Vercel
+  pwa: manifest + service worker, installable ("Add to Home Screen")
+
+env_vars:            # I will provide these; never commit real values
+  - NEXT_PUBLIC_SUPABASE_URL
+  - NEXT_PUBLIC_SUPABASE_ANON_KEY
+  - SUPABASE_SERVICE_ROLE_KEY
+  - R2_ACCOUNT_ID
+  - R2_ACCESS_KEY_ID
+  - R2_SECRET_ACCESS_KEY
+  - R2_BUCKET
+
+theme:
+  style: Dark glassmorphism, purple
+  background: near-black (#0a0a0f) with blurred purple glows (#6a1fc9, #8a2be2)
+  panels: translucent white 7%, backdrop-blur 26px, 1px border rgba(255,255,255,.1), rounded 24px
+  accent: "#a020f0"
+  outgoing_bubble: gradient #a41df0 -> #7d12d6, white text
+  incoming_bubble: rgba(255,255,255,.09)
+  font: Inter
+  logo: purple gradient rounded square with white chat bubble and purple "N" (see the logo section below)
+
+auth:
+  method: Email OTP (6-digit code, Supabase signInWithOtp + verifyOtp)
+  signup_fields: [name, email, mobile_number]
+  rules:
+    - Real code is emailed; no demo codes on screen
+    - Limit resend to once per 60 seconds
+    - Mobile number is stored normalised (digits only, plus last 10 digits column phone10)
+    - Mobile number is NOT verified by SMS; it is used only for finding contacts
+
+features:
+  chats:
+    - One-to-one chats and group chats
+    - Realtime messages (Supabase Realtime)
+    - Chat list sorted by last message, unread dot, last message preview
+    - Message time, sent tick, blue tick when the other person has read it
+    - Reply to a message, delete for everyone, emoji picker
+    - Search in chat list
+  contacts:
+    - Add contact by mobile number: user types a name and a number, app looks up users.phone10, saves it privately, opens the chat
+    - If the number is not registered show "Nobody on NishChat has this number"
+    - Contacts list with search
+  groups:
+    - Create group from contacts, group name, member list, members count in header
+  status:
+    - Text status and photo status with caption, expires after 24 hours
+    - Optional song label (title - artist) with a searchable built-in list and custom text; label only, no audio playback
+    - Owner can delete own status
+  presence:
+    - Green dot and "Active now" / "Last seen HH:MM" using heartbeat every 30 s
+  files:
+    - Send images (compressed), video, PDF, documents, zip, audio
+    - Files up to 3 GB: browser uploads in chunks straight to Cloudflare R2 with presigned URLs, progress bar, cancel button
+    - Message card shows file name, size, Open and Save buttons; videos play inline
+  profile:
+    - Edit name, mobile number, about; upload profile photo; logout
+  desktop_layout:
+    left: chats / status / contacts tabs with search
+    middle: open chat
+    right: person profile (photo, about, phone, email) and shared photos; group member list for groups
+  mobile_layout: single column with bottom-right floating action button
+
+database_sql: |
+  create table profiles (
+    id uuid primary key references auth.users on delete cascade,
+    email text not null,
+    name text not null,
+    phone text,
+    phone10 text,
+    about text default 'Hey there! I am using NishChat',
+    photo_url text,
+    last_seen timestamptz default now()
+  );
+  create index on profiles (phone10);
+
+  create table contacts (
+    owner uuid references profiles(id) on delete cascade,
+    contact uuid references profiles(id) on delete cascade,
+    name text not null,
+    phone text,
+    primary key (owner, contact)
+  );
+
+  create table chats (
+    id uuid primary key default gen_random_uuid(),
+    type text check (type in ('dm','group')) not null,
+    name text,
+    created_by uuid references profiles(id),
+    last_text text,
+    last_from uuid,
+    last_at timestamptz default now()
+  );
+
+  create table chat_members (
+    chat_id uuid references chats(id) on delete cascade,
+    user_id uuid references profiles(id) on delete cascade,
+    last_read_at timestamptz default now(),
+    primary key (chat_id, user_id)
+  );
+
+  create table messages (
+    id uuid primary key default gen_random_uuid(),
+    chat_id uuid references chats(id) on delete cascade,
+    sender uuid references profiles(id),
+    body text,
+    image_url text,
+    file_key text, file_name text, file_size bigint, file_type text,
+    reply_to uuid references messages(id),
+    deleted boolean default false,
+    created_at timestamptz default now()
+  );
+  create index on messages (chat_id, created_at);
+
+  create table statuses (
+    id uuid primary key default gen_random_uuid(),
+    owner uuid references profiles(id) on delete cascade,
+    body text,
+    image_url text,
+    song text,
+    created_at timestamptz default now()
+  );
+
+security:
+  - Enable Row Level Security on every table
+  - profiles: anyone signed in can read; only the owner can update their row
+  - contacts: only the owner can read, insert, delete
+  - chats, chat_members, messages: readable and writable only by members of that chat
+  - statuses: signed-in users read rows newer than 24 hours; owner can insert and delete
+  - R2 presigned URLs are created by a server route that checks the user is a member of the chat
+  - Escape all user text when rendering; never use innerHTML with user data
+  - Rate-limit OTP requests and message sends
+
+steps_for_owner:
+  - Create GitHub repo "nishchat" and put this file in the root
+  - Create a Supabase project; Auth > Providers > Email > enable "Email OTP"; set the email template to show the 6-digit {{ .Token }}
+  - Run the SQL from database_sql in the Supabase SQL editor, then add the RLS policies
+  - Create a Cloudflare R2 bucket and an API token; add its CORS rule for your domain
+  - Open Claude Code in the repo and say: "Read nishchat-spec.yml and build the whole app."
+  - Connect the repo to Vercel, add the env vars, deploy
+  - Optional later: wrap with Capacitor to build an Android APK
+
+out_of_scope_for_v1:
+  - Voice and video calls
+  - End-to-end encryption
+  - Push notifications (add later with Firebase Cloud Messaging)
+
+logo:
+  file_to_create: public/logo.svg
+  instructions:
+    - Create public/logo.svg with exactly the SVG below (do not redraw it)
+    - Use it as the logo on the login page (84px, soft purple glow) and as the app header logo
+    - Generate public/icons/icon-192.png, icon-512.png, apple-touch-icon.png (180) and favicon-32.png from it (sharp or resvg)
+    - Reference the icons in the PWA manifest and in the HTML head
+    - For the Android APK (Capacitor) use the 512 icon as the launcher icon source
+  svg: |
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" xmlns:c2pa="http://c2pa.org/manifest"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b43bff"/><stop offset="1" stop-color="#5a14b8"/></linearGradient></defs><rect width="512" height="512" rx="120" fill="url(#g)"/><path d="M256 110c-84 0-152 56-152 126 0 40 22 75 57 99l-14 62 70-36c13 3 25 4 39 4 84 0 152-56 152-129S340 110 256 110z" fill="#fff"/><path d="M200 292V190h24l66 66v-66h24v102h-24l-66-66v66z" fill="#7d12d6"/><metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTowZmExMjMyNC1jOGI5LTRiYjAtODBjMC1jYjBjZjI2ZDVmOGYAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaNqklbHlTGijC4k8Z1kcu0EAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDo4MTg0YjY5OC05NTI4LTQyZTItOWRlZC0xZDJkMjY3NGEzZDZscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoWFMdPLstidB8AsqvFLD1fQAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggUxgyPHU8IxwsnXA9zJJrFyeyBABmt+qdrg/inrx5ri+kZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaAQmbUnsqKx2K30t7Cx5fQwAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYINx6R46KpKA3lFrSr6Lcmxohzqqo0t1suBotruk/GUnjZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GQIlZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjBmYTEyMzI0LWM4YjktNGJiMC04MGMwLWNiMGNmMjZkNWY4Zi9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjFhNWFmOTVjLWQ3ZDUtNDJhMy1iMjY1LTNjN2Y2ZDdlNDJiZXJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCBTGDI8dTwjHCydcD3MkmsXJ7IEAGa36p2uD+KevHmuL6JjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggcPAZAtiFpizH7KbTN61nHzdldAoEcVx9VP7szFZ74q+iY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggqePqhLXnYpFkSwvdZgLU0fxWY5ZBdb2W0Yf336+zX6V0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQDCd9SBnWMJFjRI2Ie6nXZUS9RHHTfZPFQlkcmuYJRz6WO74pQ+ZWimaAHM20NCdGfvlQBligXVbJAP5vwzVNFI=</c2pa:manifest></metadata></svg>
